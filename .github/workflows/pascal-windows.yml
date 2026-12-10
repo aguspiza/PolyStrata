@@ -1,0 +1,55 @@
+# Builds strata-poly.exe for Pascal (sm_61, GTX 10 series) on Windows with CUDA 12.9,
+# the same way terminal/setup.py's build_engine_poly does with --cuda 12, so no CUDA
+# toolkit is needed on the target PC. The artifact holds the exe, the CUDA runtime DLLs
+# it loads and the source hash setup.py expects in engine-poly/BUILD.json.
+name: Pascal Windows engine
+
+on:
+  push:
+    branches: [pascal-build]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Jimver/cuda-toolkit@v0.2.36
+        id: cuda
+        with:
+          cuda: '12.9.1'
+          method: local
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Ninja
+        run: pip install ninja
+
+      - name: Configure
+        shell: bash
+        run: |
+          nvcc --version | tail -2
+          cmake -G Ninja -S engine -B build-poly-cuda12 -DCMAKE_BUILD_TYPE=Release -DGGML_CCACHE=OFF \
+            -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=61 \
+            -DSTRATA_EXPERIMENTAL_SM60=ON -DSTRATA_PORTABLE=OFF \
+            "-DCMAKE_CUDA_COMPILER=$(cygpath -m "$CUDA_PATH")/bin/nvcc.exe"
+
+      - name: Build strata-poly
+        run: cmake --build build-poly-cuda12 --target strata-poly -j 4
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p out
+          cp build-poly-cuda12/strata-poly.exe out/
+          find build-poly-cuda12 -maxdepth 2 -name '*.dll' -exec cp {} out/ \;
+          for d in cudart64_12 cublas64_12 cublasLt64_12; do cp "$CUDA_PATH/bin/$d.dll" out/; done
+          cd terminal && python -c "import setup; print(setup.source_hash(setup.ENGINE_SOURCES))" > ../out/SOURCE_HASH.txt || echo unknown > ../out/SOURCE_HASH.txt
+          cat ../out/SOURCE_HASH.txt; ls -la ../out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: strata-poly-windows-cuda12.9-sm61
+          path: out/
